@@ -6,6 +6,7 @@ import {
   ArrowRight,
   AudioLines,
   BookOpen,
+  Captions,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -21,7 +22,6 @@ import {
   LogOut,
   Maximize2,
   MessageSquare,
-  Mic2,
   Play,
   Plus,
   RefreshCw,
@@ -62,6 +62,7 @@ import Workflow from './vendor/tutor/wizard-1';
 import Approval from './vendor/tutor/agent-approval-1';
 import Activity from './vendor/tutor/agent-activity-1';
 import SettingsPanel from './SettingsPanel';
+import NarrationPreview from './NarrationPreview';
 import BrandingPanel from './BrandingPanel';
 import ExportPanel, { ExportPreview } from './ExportPanel';
 import CoverPanel from './CoverPanel';
@@ -416,7 +417,7 @@ function ImportPanel({
       </Button>
       <div className="import-assurance">
         <ShieldCheck size={14} />
-        <span>剧本先由你审核，确认后才进行配音和渲染。</span>
+        <span>改稿时可逐段试听，审核确认后才制作整片。</span>
       </div>
     </div>
   );
@@ -531,10 +532,54 @@ function ReviewNotice({ project, chooseScene, resolveIssue, pending, dirty }) {
   );
 }
 
+function CaptionEditor({ scene, onChange, disabled, hidden }) {
+  const independent = scene.caption_text != null;
+  const field = useRef(null);
+  return (
+    <div className="caption-editor">
+      <div className="caption-controls">
+        <span>
+          <Captions size={15} /> {independent ? '独立字幕' : '字幕跟随解说词'}
+        </span>
+        <button
+          type="button"
+          disabled={disabled}
+          aria-expanded={independent}
+          onClick={() => {
+            onChange(independent ? undefined : scene.narration);
+            if (!independent) requestAnimationFrame(() => field.current?.focus());
+          }}
+        >
+          {independent ? '恢复跟随解说词' : '独立编辑字幕'}
+        </button>
+      </div>
+      {independent && (
+        <>
+          <Textarea
+            ref={field}
+            rows={2}
+            aria-label="当前分镜字幕"
+            value={scene.caption_text}
+            placeholder="输入要显示的文字，留空保存后恢复跟随解说词"
+            disabled={disabled}
+            onChange={(event) => onChange(event.target.value)}
+          />
+          <p>
+            {hidden ? '画面字幕已隐藏，文字仍会导出到 SRT。' : '修改字幕不会改变配音。'}
+            {scene.narration.trim()
+              ? '换行可手动分句，过长会自动分屏。'
+              : '本段无配音，字幕按分镜时长显示。'}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
 function Storyboard({
   project,
   script,
-  selected,
+  selected: requestedIndex,
   setSelected,
   updateScene,
   offerEdit,
@@ -542,9 +587,11 @@ function Storyboard({
   saveScript,
   pending,
   openVideo,
-  voice,
+  speech,
+  suspendPreview,
 }) {
-  const scene = script.scenes[selected] || script.scenes[0];
+  const selected = script.scenes[requestedIndex] ? requestedIndex : 0;
+  const scene = script.scenes[selected];
   const [advanced, setAdvanced] = useState(false);
   const filmRef = useRef(null);
   useEffect(() => {
@@ -598,6 +645,7 @@ function Storyboard({
                 : s.kind === 'observe'
                   ? clock(s.freeze_at) + ' 定格'
                   : clock(s.source_start) + '–' + clock(s.source_end)}
+              {s.caption_text && <Captions size={13} aria-label="已设置独立字幕" />}
             </small>
           </button>
         ))}
@@ -635,15 +683,20 @@ function Storyboard({
             onChange={(e) => updateScene(selected, 'subtitle', e.target.value)}
           />
         )}
-        <SectionLabel
-          trailing={
-            <span className="voice-chip">
-              <Mic2 size={12} /> {voice} · 教程播报
-            </span>
-          }
-        >
-          解说词
-        </SectionLabel>
+        <NarrationPreview
+          key={JSON.stringify([
+            project.id,
+            scene.id,
+            scene.narration,
+            speech,
+            suspendPreview,
+            !!project.job,
+          ])}
+          project={project}
+          scene={scene}
+          speech={speech}
+          disabled={!!project.job || pending || suspendPreview}
+        />
         <Textarea
           aria-label="当前分镜解说词"
           value={scene.narration}
@@ -651,6 +704,12 @@ function Storyboard({
           onChange={(e) => updateScene(selected, 'narration', e.target.value)}
           rows={3}
           placeholder="留空则保留为无声观察片段"
+        />
+        <CaptionEditor
+          scene={scene}
+          onChange={(value) => updateScene(selected, 'caption_text', value)}
+          disabled={!!project.job || pending}
+          hidden={project.exportOptions?.layout?.showCaptions === false}
         />
         <div className="scene-editor-actions">
           <button
@@ -751,6 +810,7 @@ function VideoPanel({
   onReveal,
   onExportOptions,
   onCover,
+  onEditCaption,
   sourceTime = 0,
   sourceId,
   outputTime = 0,
@@ -764,6 +824,11 @@ function VideoPanel({
   const source = sceneSource(project, { source_id: selectedSource });
   const plan = project.output?.plan;
   const finishedCurrent = project.output?.revision === project.revision;
+  const activeScene =
+    output && plan?.scenes?.find((s) => time >= s.offset && time < s.offset + s.duration);
+  const activeCaption = activeScene?.captions?.find(
+    (cue) => time >= activeScene.offset + cue.start && time < activeScene.offset + cue.end,
+  );
   return (
     <div className="video-panel">
       <div className="video-toolbar">
@@ -849,6 +914,27 @@ function VideoPanel({
           onTimeUpdate={() => setTime(ref.current?.currentTime || 0)}
         />
       </div>
+      {activeScene && finishedCurrent && onEditCaption && (
+        <div className="caption-controls playback-caption">
+          <span>
+            <Captions size={15} /> <span>{activeCaption?.text || activeScene.heading}</span>
+          </span>
+          <button
+            type="button"
+            disabled={!!project.job}
+            onClick={() => {
+              const video = ref.current;
+              video.pause();
+              const scene = plan.scenes.find(
+                (s) => video.currentTime >= s.offset && video.currentTime < s.offset + s.duration,
+              );
+              if (scene) onEditCaption(scene);
+            }}
+          >
+            编辑本段字幕
+          </button>
+        </div>
+      )}
       {output && plan && (
         <div className="output-timeline" aria-label="成片章节时间轴">
           {plan.chapters_timed.map((chapter, i) => (
@@ -1048,6 +1134,7 @@ export default function App({ account, refreshAccount, logout, accountPending })
     JSON.stringify(scriptDraft) !== JSON.stringify(project.script);
   const jsonDirty = !!project?.script && json !== JSON.stringify(scriptDraft, null, 2);
   const finished = phase(project) === 3;
+  const independentCaptions = project?.script?.scenes.filter((s) => s.caption_text) || [];
   const hasKey = !!account.authenticated;
   const voice = voiceName(settings?.config.speech.voice);
   const updateProject = (p) => setProjects((all) => mergeProjects(all, [p]));
@@ -1454,18 +1541,22 @@ export default function App({ account, refreshAccount, logout, accountPending })
     const input = jsonDirty ? parseScriptJson(json) : scriptDraft;
     const p = await api(endpoint(project, 'script'), { script: input });
     updateProject(p);
+    // Normalizing an empty caption can restore the original script. In that case
+    // the hash-based draft loader won't run, so clear the saved edit here.
+    if (previousProject.current === p.id && p.scriptHash === project.scriptHash) {
+      setScriptDraft(structuredClone(p.script));
+      setJson(JSON.stringify(p.script, null, 2));
+    }
     return p;
   };
   const saveScript = () =>
     perform(async () => {
-      const p = await api(endpoint(project, 'script'), { script: scriptDraft });
-      updateProject(p);
+      await persistScript();
       toast.success('剧本已保存，需要重新确认当前版本。');
     });
   const saveJson = () =>
     perform(async () => {
-      const p = await api(endpoint(project, 'script'), { script: parseScriptJson(json) });
-      updateProject(p);
+      await persistScript();
       toast.success('JSON 剧本已保存。');
     });
   const updateScene = (index, field, value) => {
@@ -1475,11 +1566,37 @@ export default function App({ account, refreshAccount, logout, accountPending })
       return;
     }
     const next = structuredClone(scriptDraft);
-    next.scenes[index][field] = value;
+    if (value === undefined) delete next.scenes[index][field];
+    else next.scenes[index][field] = value;
     if (field === 'heading' && next.scenes[index].kind === 'title')
       next.chapters[next.scenes[index].chapter] = value;
     setScriptDraft(next);
     setJson(JSON.stringify(next, null, 2));
+  };
+  const editOutputCaption = (rendered) => {
+    if (jsonDirty) {
+      toast('先保存 JSON 中的修改，再编辑字幕。');
+      setView('json');
+      return;
+    }
+    const index = scriptDraft.scenes.findIndex((s) => s.id === rendered.id);
+    if (index < 0) return;
+    const scene = scriptDraft.scenes[index];
+    if (scene.caption_text == null) {
+      const text =
+        scene.narration === rendered.narration && rendered.captions?.length
+          ? rendered.captions.map((cue) => cue.text).join('\n')
+          : scene.narration;
+      updateScene(index, 'caption_text', text);
+    }
+    setSelected(index);
+    setFullscreenOpen(false);
+    setView('script');
+    requestAnimationFrame(() => {
+      const field = document.querySelector('textarea[aria-label="当前分镜字幕"]');
+      field?.focus();
+      field?.scrollIntoView({ block: 'center' });
+    });
   };
   const send = (message) =>
     perform(async () => {
@@ -2326,6 +2443,7 @@ export default function App({ account, refreshAccount, logout, accountPending })
                       <Button
                         variant="ghost"
                         size="sm"
+                        aria-label="框架与品牌"
                         onClick={showBranding}
                         disabled={busy || pending}
                       >
@@ -2384,8 +2502,17 @@ export default function App({ account, refreshAccount, logout, accountPending })
                         dirty,
                         saveScript,
                         pending,
-                        voice,
                       }}
+                      speech={settings?.config.speech}
+                      suspendPreview={
+                        settingsOpen ||
+                        fullscreenOpen ||
+                        approveOpen ||
+                        brandingOpen ||
+                        exportOpen ||
+                        coverOpen ||
+                        knowledgeOpen
+                      }
                       script={scriptDraft}
                       openVideo={() => {
                         setOutput(false);
@@ -2412,6 +2539,7 @@ export default function App({ account, refreshAccount, logout, accountPending })
                   {view === 'video' && (
                     <VideoPanel
                       {...{ project, output, setOutput }}
+                      onEditCaption={!pending && scriptDraft ? editOutputCaption : undefined}
                       sourceTime={frameTime(scriptDraft?.scenes[selected], project)}
                       sourceId={sceneSource(project, scriptDraft?.scenes[selected]).id}
                       outputTime={
@@ -2830,6 +2958,18 @@ export default function App({ account, refreshAccount, logout, accountPending })
               </Button>
             </div>
           )}
+          {independentCaptions.length > 0 && (
+            <details className="approval-captions">
+              <summary>核对 {independentCaptions.length} 段独立字幕与配音</summary>
+              {independentCaptions.map((scene) => (
+                <div key={scene.id}>
+                  <strong>{scene.heading}</strong>
+                  <p>配音　{scene.narration || '无声'}</p>
+                  <p>字幕　{scene.caption_text}</p>
+                </div>
+              ))}
+            </details>
+          )}
           {project?.script && (
             <Approval
               title={'确认第 ' + project.revision + ' 版剧本'}
@@ -2837,9 +2977,9 @@ export default function App({ account, refreshAccount, logout, accountPending })
                 project.script.chapters.length +
                 ' 个章节、' +
                 project.script.scenes.length +
-                ' 个分镜。将使用' +
+                ' 个分镜。优先复用已有配音，缺少的部分由' +
                 voice +
-                '合成教程旁白，沿用 Yak 风格，自动剪辑停顿并生成字幕与时间轴。'
+                '合成。制作时会自动剪辑停顿，生成字幕与时间轴。'
               }
               request={JSON.stringify(
                 {
@@ -2888,6 +3028,7 @@ export default function App({ account, refreshAccount, logout, accountPending })
           {project && (
             <VideoPanel
               {...{ project, output, setOutput }}
+              onEditCaption={!pending && scriptDraft ? editOutputCaption : undefined}
               sourceTime={frameTime(scriptDraft?.scenes[selected], project)}
               sourceId={sceneSource(project, scriptDraft?.scenes[selected]).id}
               outputTime={

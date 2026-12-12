@@ -13,59 +13,12 @@ const {
   containRect,
 } = require('./frame-layout.cjs');
 const { normalizeExportOptions } = require('./export-options.mjs');
-function wrap(ctx, s, size, width, family = 'Tutor Sans') {
-  ctx.font = font(size);
-  const lines = [];
-  let current = '';
-  const tokens = (s.match(/[A-Za-z0-9./:_+-]+|./gu) || []).flatMap((token) =>
-    ctx.measureText(token).width > width ? Array.from(token) : [token],
-  );
-  for (const token of tokens) {
-    if (ctx.measureText(current + token).width > width && current) {
-      lines.push(current);
-      current = token;
-    } else current += token;
-  }
-  if (current) lines.push(current);
-  return lines;
-}
-function captionChunks(text, width, size = 27, maxLines = 2) {
-  const ctx = createCanvas(1, 1).getContext('2d');
-  const chunks = [];
-  for (const sentence of text
-    .replace(/\s+/gu, ' ')
-    .split(/(?<=[。！？；])/u)
-    .filter((s) => s.trim())) {
-    const lines = wrap(ctx, sentence, size, width);
-    for (let i = 0; i < lines.length; i += maxLines)
-      chunks.push(lines.slice(i, i + maxLines).join(''));
-  }
-  return chunks;
-}
-function ellipsis(ctx, text, width, size) {
-  ctx.font = font(size);
-  if (ctx.measureText(text).width <= width) return text;
-  const chars = Array.from(text);
-  while (chars.length && ctx.measureText(chars.join('') + '…').width > width) chars.pop();
-  return chars.join('') + '…';
-}
+const { captionChunks, captionCues, stamp, subtitles } = require('./captions.cjs');
 async function png(file, w, h, paint) {
   const c = createCanvas(w, h),
     ctx = c.getContext('2d');
   paint(ctx);
   await fs.writeFile(file, c.toBuffer('image/png'));
-}
-function stamp(t) {
-  const ms = Math.round(t * 1000);
-  return (
-    String(Math.floor(ms / 3600000)).padStart(2, '0') +
-    ':' +
-    String(Math.floor(ms / 60000) % 60).padStart(2, '0') +
-    ':' +
-    String(Math.floor(ms / 1000) % 60).padStart(2, '0') +
-    ',' +
-    String(ms % 1000).padStart(3, '0')
-  );
 }
 function clock(t) {
   return (
@@ -175,7 +128,6 @@ async function render({
     }
   });
   const output = path.join(dir, 'tutorial.mp4');
-  let subtitles = [];
   const fit =
     'scale=' +
     VW +
@@ -233,53 +185,28 @@ async function render({
     });
 
     s.captions = [];
-    let pos = s.voice_lead;
-    if (s.narration) {
-      const chunks = captionChunks(
-          s.narration,
-          caption.textWidth,
-          caption.size,
-          caption.lines || 2,
-        ),
-        weights = chunks.map((c) => Math.max(1, c.replace(/[A-Za-z0-9./]+/g, 'aa').length)),
-        sum = weights.reduce((a, b) => a + b, 0);
-      for (let j = 0; j < chunks.length; j++) {
-        const span = (s.voice_duration * weights[j]) / sum,
-          file = path.join(assets, 'caption-' + i + '-' + j + '.png');
-        await png(file, W, CAPTION_H, (ctx) => {
-          if (caption.enabled === false || !chrome) return;
-          if (!layout.legacy && !layout.custom) {
-            ctx.fillStyle = sceneStyle.footer.line;
-            ctx.fillRect(layout.margin, 0, W - layout.margin * 2, Math.max(1, layout.unit));
-          }
-          wrap(ctx, chunks[j], caption.size, caption.textWidth)
-            .slice(0, caption.lines || 2)
-            .forEach((line, k) => {
-              ctx.font = font(caption.size);
-              ctx.textBaseline = 'alphabetic';
-              ctx.fillStyle = sceneStyle.footer.ink;
-              require('./frame-background.cjs').readableText(
-                ctx,
-                line,
-                (W - ctx.measureText(line).width) / 2,
-                caption.baseline + k * caption.lineHeight,
-                sceneStyle.footer,
-              );
-            });
+    for (const [j, { lines, ...cue }] of captionCues(s, caption).entries()) {
+      const file = path.join(assets, 'caption-' + i + '-' + j + '.png');
+      await png(file, W, CAPTION_H, (ctx) => {
+        if (caption.enabled === false || !chrome) return;
+        if (!layout.legacy && !layout.custom) {
+          ctx.fillStyle = sceneStyle.footer.line;
+          ctx.fillRect(layout.margin, 0, W - layout.margin * 2, Math.max(1, layout.unit));
+        }
+        lines.forEach((line, k) => {
+          ctx.font = font(caption.size);
+          ctx.textBaseline = 'alphabetic';
+          ctx.fillStyle = sceneStyle.footer.ink;
+          require('./frame-background.cjs').readableText(
+            ctx,
+            line,
+            (W - ctx.measureText(line).width) / 2,
+            caption.baseline + k * caption.lineHeight,
+            sceneStyle.footer,
+          );
         });
-        s.captions.push({ file, start: pos, end: pos + span, text: chunks[j] });
-        subtitles.push(
-          String(subtitles.length + 1) +
-            '\n' +
-            stamp(s.offset + pos) +
-            ' --> ' +
-            stamp(s.offset + pos + span) +
-            '\n' +
-            chunks[j] +
-            '\n',
-        );
-        pos += span;
-      }
+      });
+      s.captions.push({ file, ...cue });
     }
     const status = path.join(assets, 'status-' + i + '.png');
     await png(status, header.timeWidth, header.statusHeight, (ctx) => {
@@ -391,9 +318,9 @@ async function render({
         idx +
         ':v]overlay=0:' +
         caption.y +
-        ":enable='between(t," +
+        ":enable='gte(t," +
         c.start +
-        ',' +
+        ')*lt(t,' +
         c.end +
         ")'[" +
         next +
@@ -517,7 +444,6 @@ async function render({
     data.copy(track, Math.round(s.audio_start * 48000) * 2);
   }
   await fs.writeFile(path.join(dir, 'narration.wav'), wav(track));
-  await fs.writeFile(path.join(dir, 'subtitles.srt'), '\uFEFF' + subtitles.join('\n'));
   const concat = path.join(segments, 'concat.txt');
   await fs.writeFile(
     concat,
@@ -669,6 +595,7 @@ async function render({
     signal,
     progress: (r, stage) => progress?.(0.95 + r * 0.025, stage),
   });
+  await fs.writeFile(path.join(dir, 'subtitles.srt'), subtitles(plan));
   progress?.(0.98, '验证音画与配音间隔');
   await run(FFMPEG, ['-hide_banner', '-v', 'error', '-i', output, '-f', 'null', '-'], { signal });
   const actual = await pcm(output, signal, 24000),

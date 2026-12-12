@@ -13,6 +13,8 @@ app.setName('Tutor Branding Showcase');
 app.on('window-all-closed', () => {});
 const root = path.resolve(__dirname, '..');
 const artifacts = path.join(root, 'build/generated/branding-showcase');
+const temp = require('node:fs').mkdtempSync(path.join(os.tmpdir(), 'tutor-branding-showcase-'));
+app.setPath('userData', path.join(temp, 'electron-data'));
 let window,
   studio,
   stage = 'startup';
@@ -188,8 +190,6 @@ async function tutorialScreen(file) {
 app.whenReady().then(async () => {
   let code = 0;
   try {
-    const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'tutor-branding-showcase-'));
-    app.setPath('userData', path.join(temp, 'electron-data'));
     await fs.mkdir(path.join(artifacts, 'assets'), { recursive: true });
     const intro = path.join(artifacts, 'assets/片头-品牌介绍.png');
     const outro = path.join(artifacts, 'assets/片尾-关注引导.png');
@@ -251,6 +251,7 @@ app.whenReady().then(async () => {
           source_id: 'v01',
           chapter: 0,
           heading: '构造请求',
+          caption_text: '检查请求路径和参数',
           source_start: 0,
           source_end: 2.4,
           hold_at: 1.2,
@@ -308,8 +309,9 @@ app.whenReady().then(async () => {
     await capture('feature-guide-branding.png', '.feature-guide');
     await click('.guide-dismiss');
     await ui('!!document.querySelector(".filmstrip")', 'showcase project loaded');
-    await click('.branding-project-bar button');
+    await click('.branding-project-bar [aria-label="框架与品牌"]');
     await ui('!!document.querySelector(".branding-dialog")', 'brand settings');
+    await click('.branding-dialog [data-branding-section="ads"]');
     await click('.branding-dialog .branding-card:last-child .branding-toggle input');
     await setField('.branding-dialog input[placeholder^="例如：YAKCOOL"]', 'YAKCOOL · 实操课堂');
     await previewReady();
@@ -352,6 +354,10 @@ app.whenReady().then(async () => {
     assert.equal(modelCalls, 0);
     await fs.copyFile(project.output.path, path.join(artifacts, 'tutorial-fullscreen.mp4'));
     const action = project.output.plan.scenes.find((scene) => scene.id === 'request');
+    const srt = await fs.readFile(path.join(project.output.dir, 'subtitles.srt'), 'utf8');
+    assert.equal(action.audio_start, null);
+    assert.equal(action.offset, 3.5);
+    assert.match(srt, /00:00:03,500 --> 00:00:06,208\n检查请求路径和参数/);
     for (const [name, time] of [
       ['frame-intro.png', 0.8],
       ['frame-title.png', 2.7],
@@ -409,6 +415,7 @@ app.whenReady().then(async () => {
     clearTimeout(watchdog);
     window?.destroy();
     studio?.close();
+    await fs.rm(temp, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
     app.exit(code);
   }
 });

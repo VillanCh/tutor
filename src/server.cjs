@@ -412,6 +412,12 @@ async function startServer({ dataDir, account = new YakcoolAccount(), port = 0 }
         affectedProject = p;
         if (req.method === 'GET') {
           if (!action) return json(store.public(p));
+          if (action === 'narration-preview') {
+            const key = parts[4];
+            if (parts.length !== 5 || !/^[a-f0-9]{64}$/.test(key)) throw Error('试听音频不存在');
+            res.setHeader('Cache-Control', 'private, no-store');
+            return await streamFile(req, res, path.join(store.dir(p.id), 'voices', key + '.wav'));
+          }
           if (action === 'reference') {
             const id = parts[4];
             const attachment = p.chat
@@ -462,6 +468,11 @@ async function startServer({ dataDir, account = new YakcoolAccount(), port = 0 }
         }
         if (req.method === 'POST') {
           const d = await readJson(req, action === 'edit' ? 18 * 1024 * 1024 : undefined);
+          if (action === 'narration-preview') {
+            const controller = new AbortController();
+            res.once('close', () => controller.abort());
+            return json(await engine.previewNarration(p.id, d, controller.signal));
+          }
           if (action === 'prepare' || action === 'edit' || action === 'render') {
             store.requireModelConfirmation();
             if (p.job || startingProjects.has(p.id)) throw Error('项目任务尚未结束');
@@ -583,6 +594,7 @@ async function startServer({ dataDir, account = new YakcoolAccount(), port = 0 }
     token,
     close: () => {
       account.off('change', accountChanged);
+      for (const controller of engine.controllers.values()) controller.abort();
       for (const r of listeners) r.end();
       server.close();
     },

@@ -6,16 +6,17 @@ const path = require('node:path');
 const os = require('node:os');
 const { startServer } = require('../src/server.cjs');
 const { TestAccount } = require('./helpers/account.cjs');
-const { FFMPEG, run } = require('../src/media.cjs');
+const { FFMPEG, run, wav } = require('../src/media.cjs');
 const { normalizeScript, revise, schedule } = require('../src/script.cjs');
 
 app.setName('Tutor UI Layout Check');
 app.on('window-all-closed', () => {});
 const root = path.resolve(__dirname, '..');
 const artifacts = path.join(root, 'build/generated/ui-layout');
+const temp = require('node:fs').mkdtempSync(path.join(os.tmpdir(), 'tutor-ui-layout-'));
+app.setPath('userData', path.join(temp, 'electron-data'));
 let window,
   studio,
-  temp,
   stage = 'startup';
 const results = [];
 const failures = [];
@@ -46,6 +47,14 @@ async function setField(selector, value) {
 async function viewport(width, height, zoom = 1) {
   window.setContentSize(width, height);
   window.webContents.setZoomFactor(zoom);
+  await waitFor(
+    'Math.abs(innerWidth - ' +
+      width / zoom +
+      ') < 2 && Math.abs(innerHeight - ' +
+      height / zoom +
+      ') < 2',
+    'Chromium viewport follows window size and zoom',
+  );
   await pause(140);
 }
 async function capture(name) {
@@ -76,6 +85,7 @@ async function audit(name, screenshot = false) {
       if(r.left<8||r.top<8||r.right>innerWidth-8||r.bottom>innerHeight-8) issues.push('dialog escapes viewport');
       for(const el of dialog.querySelectorAll('section,pre')) {
         const c=el.getBoundingClientRect();
+        if(!el.getClientRects().length) continue;
         if(c.left<r.left||c.right>r.right) issues.push(describe(el)+' escapes dialog');
       }
     }
@@ -138,9 +148,7 @@ async function tab(label) {
 app.whenReady().then(async () => {
   let code = 0;
   try {
-    temp = await fs.mkdtemp(path.join(os.tmpdir(), 'tutor-ui-layout-'));
     await fs.mkdir(artifacts, { recursive: true });
-    app.setPath('userData', path.join(temp, 'electron-data'));
     const file = path.join(
       temp,
       '多个原始视频与很长的素材名称-' + 'long-video-name-'.repeat(8) + '.mp4',
@@ -169,6 +177,7 @@ app.whenReady().then(async () => {
       return state;
     };
     studio = await startServer({ dataDir: path.join(temp, 'projects'), account });
+    studio.engine.provider = () => ({ speech: async () => wav(Buffer.alloc(96000)) });
     const project = await studio.store.create(
       [file, secondFile],
       '知识资料\n' + 'https://example.test/'.repeat(50),
@@ -265,7 +274,10 @@ app.whenReady().then(async () => {
       await click('.guide-back');
     }
     await click('.guide-dismiss');
-    await waitFor('!!document.querySelector(".yakcool-login-screen")', 'login');
+    await waitFor(
+      '!document.querySelector(".feature-guide") && !!document.querySelector(".yakcool-login-screen")',
+      'login',
+    );
     for (const [w, h, z] of [
       [1520, 980, 1],
       [1080, 720, 1.5],
@@ -288,8 +300,9 @@ app.whenReady().then(async () => {
     await click('.settings-footer-actions button:last-child');
     await waitFor('!document.querySelector(".model-dialog")', 'confirm model policy');
     await waitFor('!!document.querySelector(".filmstrip")', 'project');
-    await click('.branding-project-bar button');
+    await click('.branding-project-bar [aria-label="框架与品牌"]');
     await waitFor('!!document.querySelector(".branding-dialog")', 'advertising settings');
+    await click('.branding-dialog [data-branding-section="ads"]');
     await click('.branding-dialog .branding-card:last-child .branding-toggle input');
     await setField('.branding-dialog input[placeholder^="例如：YAKCOOL"]', 'YAKCOOL · example.com');
     await click('.branding-dialog .dialog-footer button:last-child');
@@ -325,7 +338,19 @@ app.whenReady().then(async () => {
       if (!(await evaluate('!!document.querySelector(".advanced-scene")')))
         await click('.scene-editor-actions .text-control');
       await audit('storyboard-' + suffix, true);
-      await click('.branding-project-bar button');
+      await reachable('.listen-button');
+      await click('.listen-button');
+      await waitFor('!!document.querySelector(".listen-bar")', 'narration player');
+      await reachable('.listen-bar input');
+      await audit('listen-' + suffix, true);
+      await click('.listen-bar button');
+      await click('.caption-editor button');
+      await reachable('.caption-editor textarea');
+      await audit('caption-editor-' + suffix, true);
+      await click('.caption-editor button');
+      await waitFor('!document.querySelector(".caption-editor textarea")', 'relink narration');
+      await click('.branding-project-bar [aria-label="框架与品牌"]');
+      await click('.branding-dialog [data-branding-section="ads"]');
       for (const index of [1, 2])
         await click(
           '.branding-dialog .branding-card:nth-of-type(' + index + ') .branding-toggle input',
@@ -363,6 +388,7 @@ app.whenReady().then(async () => {
       await closeDialog();
       await click('button[aria-label="导出比例与画布"]');
       await waitFor('!!document.querySelector(".export-dialog")', 'export canvas');
+      await click('.export-options-tabs button:last-child');
       await click('[data-export-aspect="16:9"]');
       await waitFor(
         'document.querySelector(".export-preview-screen")?.getAttribute("aria-busy")==="false"',
@@ -505,7 +531,8 @@ app.whenReady().then(async () => {
         'import preflight',
       );
       await audit('import-' + suffix, true);
-      await click('.import-panel .branding-panel summary');
+      if (!(await evaluate('document.querySelector(".import-panel .branding-panel details").open')))
+        await click('.import-panel .branding-panel summary');
       await waitFor(
         '!!document.querySelector(".import-panel .branding-fields")',
         'optional advertising inputs',

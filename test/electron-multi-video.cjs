@@ -13,6 +13,9 @@ app.setName('Tutor Multi Video Test');
 app.on('window-all-closed', () => {});
 const root = path.resolve(__dirname, '..');
 const artifacts = path.join(root, 'build/generated/multi-video-smoke');
+const userData = path.join(artifacts, 'electron-data');
+require('node:fs').mkdirSync(userData, { recursive: true });
+app.setPath('userData', userData);
 let studio, window, temp;
 let stage = 'startup';
 const checkpoint = (label) => {
@@ -49,8 +52,6 @@ async function setField(selector, value) {
 app.whenReady().then(async () => {
   try {
     temp = await fs.mkdtemp(path.join(os.tmpdir(), 'tutor-electron-multi-'));
-    await fs.mkdir(artifacts, { recursive: true });
-    app.setPath('userData', path.join(artifacts, 'electron-data'));
     const inputs = [];
     for (const [name, size, color] of [
       ['横屏 素材.mp4', '320x180', 'red'],
@@ -106,6 +107,7 @@ app.whenReady().then(async () => {
       ],
     };
     let speechCalls = 0,
+      previewCalls = 0,
       holdAnalysis = false;
     const stubProvider = () => ({
       json: async (role, label, _messages, signal) => {
@@ -137,9 +139,11 @@ app.whenReady().then(async () => {
           },
         };
       },
-      speech: async () => {
-        speechCalls++;
-        if (speechCalls === 1) throw Error('语音服务暂时不可用，请重试');
+      speech: async (text, stage) => {
+        if (stage.startsWith('试听')) {
+          previewCalls++;
+          assert.equal(text, '试听尚未提交的稿件。');
+        } else if (++speechCalls === 1) throw Error('语音服务暂时不可用，请重试');
         const pcm = Buffer.alloc(96000);
         for (let i = 0; i < 48000; i++)
           pcm.writeInt16LE(Math.round(Math.sin((i * Math.PI * 440) / 48000) * 3000), i * 2);
@@ -180,7 +184,12 @@ app.whenReady().then(async () => {
       "!!document.querySelector('.feature-guide')",
       'first launch shows the feature Bento before login',
     );
-    assert.equal(await evaluate("document.querySelectorAll('.guide-bento-card').length"), 7);
+    assert.deepEqual(
+      await evaluate(
+        "[...document.querySelectorAll('.guide-bento-card [data-guide-feature]')].map(button => button.dataset.guideFeature)",
+      ),
+      require('../src/guide-content.mjs').GUIDE_FEATURES.map((feature) => feature.id),
+    );
     await capture('feature-guide-first.png');
     await evaluate("document.querySelector('.guide-start').click()");
     await ui("!!document.querySelector('.yakcool-login-screen')", 'YAKCOOL login gate');
@@ -433,15 +442,69 @@ app.whenReady().then(async () => {
     await capture('storyboard-small-window.png');
     window.setSize(1520, 1080);
 
+    checkpoint('previewing an unsaved narration draft');
+    assert(await evaluate("document.querySelector('.listen-button').disabled"));
+    await setField('.scene-editor > textarea', '试听尚未提交的稿件。');
+    await evaluate(
+      "document.querySelector('.narration-preview audio').muted=true;document.querySelector('.listen-button').click()",
+    );
+    await ui(
+      "document.querySelector('.narration-preview audio').currentTime > .1",
+      'draft voice plays',
+    );
+    await evaluate("document.querySelector('.listen-button').click()");
+    await ui(
+      "document.querySelector('.listen-button').textContent.includes('继续')",
+      'pause preview',
+    );
+    await setField('.listen-bar input', '0.65');
+    await ui(
+      "Math.abs(document.querySelector('.narration-preview audio').currentTime - .65) < .02",
+      'seek preview',
+    );
+    await evaluate("document.querySelector('.listen-button').click()");
+    await ui(
+      "document.querySelector('.listen-button').textContent.includes('重播')",
+      'resume until end',
+    );
+    await evaluate("document.querySelector('.listen-button').click()");
+    await ui("!document.querySelector('.narration-preview audio').paused", 'replay narration');
+    assert.equal(previewCalls, 1);
+    assert.equal(project.script.scenes[2].narration, '');
+    assert.equal(project.approval, null);
+    await evaluate(
+      "window.testOldAudio = document.querySelector('.narration-preview audio');document.querySelectorAll('.filmstrip button')[1].click()",
+    );
+    await ui(
+      "window.testOldAudio.paused && !window.testOldAudio.hasAttribute('src') && !document.querySelector('.listen-bar')",
+      'switching shots stops the old voice',
+    );
+    await evaluate("document.querySelectorAll('.filmstrip button')[2].click()");
+    await evaluate(
+      "document.querySelector('.narration-preview audio').muted=true; document.querySelector('.listen-button').click()",
+    );
+    await ui(
+      "document.querySelector('.listen-bar')?.textContent.includes('复用配音')",
+      'reuse cached preview',
+    );
     const draftNarration = '这是在本机保留、稍后保存的操作解说。';
     await setField('textarea[aria-label="当前分镜解说词"]', draftNarration);
+    await ui("!document.querySelector('.listen-bar')", 'editing narration invalidates the player');
+    const draftCaption = 'Tutor 工作台\n第二屏';
+    await evaluate("document.querySelector('.caption-editor button').click()");
+    await ui('!!document.querySelector(".caption-editor textarea")', 'unlink captions');
+    assert.equal(
+      await evaluate('document.querySelector(".caption-editor textarea").value'),
+      draftNarration,
+    );
+    await setField('.caption-editor textarea', draftCaption);
     await ui(
       "document.querySelector('.next-action button').textContent.includes('保存修改')",
       'primary action saves the draft',
     );
     await waitFor(
       async () =>
-        (await studio.store.readDraft(project.id))?.script.scenes[2].narration === draftNarration,
+        (await studio.store.readDraft(project.id))?.script.scenes[2].caption_text === draftCaption,
       'project draft is saved to disk',
     );
     assert.equal(project.revision, 1);
@@ -476,6 +539,12 @@ app.whenReady().then(async () => {
       `document.querySelector('textarea[aria-label="当前分镜解说词"]').value === ${JSON.stringify(draftNarration)}`,
       'draft survives app/server restart',
     );
+    assert.equal(
+      await evaluate('document.querySelector(".caption-editor textarea").value'),
+      draftCaption,
+    );
+    await evaluate("document.querySelector('.caption-editor button').click()");
+    await ui('!document.querySelector(".caption-editor textarea")', 'restore linked captions');
     await evaluate(
       "window.dispatchEvent(new KeyboardEvent('keydown',{key:'s',ctrlKey:true,bubbles:true,cancelable:true}))",
     );
@@ -489,6 +558,7 @@ app.whenReady().then(async () => {
       'save keeps the selected scene',
     );
     assert.equal(project.script.scenes[2].narration, draftNarration);
+    assert(!Object.hasOwn(project.script.scenes[2], 'caption_text'));
     await evaluate(
       "[...document.querySelectorAll('[role=tab]')].find(button => button.textContent === 'JSON').click()",
     );
@@ -589,8 +659,13 @@ app.whenReady().then(async () => {
     await capture('export.png');
     checkpoint('editing and exporting the full-length watermark');
     const previousOutput = project.output;
-    await evaluate("document.querySelector('.branding-project-bar button').click()");
+    await evaluate(
+      "document.querySelector('.branding-project-bar [aria-label=框架与品牌]').click()",
+    );
     await ui("!!document.querySelector('.branding-dialog')", 'advertising input opens');
+    await evaluate(
+      "document.querySelector('.branding-dialog [data-branding-section=ads]').click()",
+    );
     await evaluate(
       "document.querySelector('.branding-dialog .branding-card:last-child .branding-toggle input').click()",
     );
@@ -656,6 +731,115 @@ app.whenReady().then(async () => {
     await evaluate("document.querySelector('.large-video video').pause()");
     await fs.copyFile(project.output.path, path.join(artifacts, 'tutorial-watermark.mp4'));
     await capture('watermark-export.png');
+
+    checkpoint('editing subtitles at the playback position without changing the voice');
+    const beforeCaption = project.output;
+    const spoken = beforeCaption.plan.scenes[2];
+    await evaluate(
+      'document.querySelector(".large-video video").currentTime = ' + (spoken.audio_start + 0.2),
+    );
+    await ui(
+      'document.querySelector(".playback-caption")?.textContent.includes(' +
+        JSON.stringify(draftNarration) +
+        ')',
+      'caption track follows playback',
+    );
+    await evaluate('document.querySelector(".playback-caption button").click()');
+    await ui('!!document.querySelector(".caption-editor textarea")', 'opens the speaking shot');
+    assert.equal(
+      await evaluate('document.querySelector(".scene-editor > textarea").value'),
+      draftNarration,
+    );
+    const displayed = '屏幕上显示 Tutor 2.0，保留原来的配音。';
+    await evaluate(
+      "document.querySelector('.narration-preview audio').muted=true;document.querySelector('.listen-button').click()",
+    );
+    await ui(
+      "document.querySelector('.listen-bar')?.textContent.includes('复用配音')",
+      'preview existing production voice',
+    );
+    await setField('.caption-editor textarea', displayed);
+    assert(await evaluate("!!document.querySelector('.listen-bar')"));
+    assert.equal(previewCalls, 1, 'caption edits keep the same audio');
+    await ui(
+      "document.querySelector('.next-action button').textContent.includes('保存修改')",
+      'caption is editable',
+    );
+    await capture('caption-editor.png');
+    await evaluate("document.querySelector('.next-action button').click()");
+    await waitFor(() => project.revision === 4, 'caption revision saved');
+    assert.equal(project.approval, null);
+    assert.equal(project.output.path, beforeCaption.path);
+    assert.equal(project.script.scenes[2].caption_text, displayed);
+    assert.equal(project.script.scenes[2].narration, draftNarration);
+    await ui(
+      "document.querySelector('.next-action button').textContent.includes('审核并制作')",
+      'caption change requires review',
+    );
+    await evaluate("document.querySelector('.next-action button').click()");
+    await ui('!!document.querySelector(".approval-captions")', 'review compares both versions');
+    await evaluate('document.querySelector(".approval-captions summary").click()');
+    await ui(
+      'document.querySelector(".approval-captions").innerText.includes(' +
+        JSON.stringify(displayed) +
+        ')',
+      'review shows actual captions',
+    );
+    await capture('caption-review.png');
+    await evaluate(
+      "[...document.querySelectorAll('.approval-dialog button')].find(button => button.textContent.includes('我确认')).click()",
+    );
+    await waitFor(
+      () => project.status === 'done' && !project.job && project.output.revision === 4,
+      'independent subtitle export completes',
+    );
+    assert.equal(speechCalls, 2, 'changing subtitles makes no speech requests');
+    assert.deepEqual(
+      await fs.readFile(path.join(project.output.dir, 'narration.wav')),
+      await fs.readFile(path.join(beforeCaption.dir, 'narration.wav')),
+    );
+    const encodedAudio = async (file) =>
+      (
+        await run(FFMPEG, [
+          '-v',
+          'error',
+          '-i',
+          file,
+          '-map',
+          '0:a:0',
+          '-c:a',
+          'copy',
+          '-f',
+          'adts',
+          '-',
+        ])
+      ).stdout;
+    const previousAudio = await encodedAudio(beforeCaption.path);
+    assert(previousAudio.length > 0);
+    assert.deepEqual(await encodedAudio(project.output.path), previousAudio);
+    const captionSrt = await fs.readFile(path.join(project.output.dir, 'subtitles.srt'), 'utf8');
+    assert(captionSrt.includes(displayed) && !captionSrt.includes(draftNarration));
+    assert.equal(project.output.plan.total_duration, beforeCaption.plan.total_duration);
+    await fs.copyFile(project.output.path, path.join(artifacts, 'tutorial-captions.mp4'));
+    await fs.writeFile(path.join(artifacts, 'subtitles.srt'), captionSrt);
+    await frame(
+      project.output.path,
+      spoken.audio_start + 0.2,
+      path.join(artifacts, 'caption-frame.png'),
+    );
+    await evaluate(
+      "[...document.querySelectorAll('[role=tab]')].find(button => button.textContent === '剧本').click()",
+    );
+    await evaluate("document.querySelectorAll('.filmstrip button')[1].click()");
+    await evaluate("document.querySelector('.caption-editor button').click()");
+    await ui('!!document.querySelector(".caption-editor textarea")', 'edit a silent scene');
+    await setField('.caption-editor textarea', '  ');
+    await evaluate("document.querySelector('.next-action button').click()");
+    await ui(
+      "!document.querySelector('.caption-editor textarea') && !document.querySelector('.next-action button').textContent.includes('保存修改')",
+      'saving a blank caption restores follow mode even when the script hash is unchanged',
+    );
+    assert(!Object.hasOwn(project.script.scenes[1], 'caption_text'));
     await evaluate("document.querySelector('.new-project-button').click()");
     await ui("!!document.querySelector('.video-dropzone')", 'prepare another project');
     await evaluate("document.querySelector('.video-dropzone').click()");
@@ -719,12 +903,15 @@ app.whenReady().then(async () => {
         'keyboard save',
         'invalid JSON recovery',
         'failed speech retry',
+        'preview draft narration, pause, scrub, resume, replay and stop on scene or text change',
+        'caption changes retain the exact production voice in the player',
         'real video export',
         'cancel and resume',
         'small-window import and editing',
         'export playback in Chromium',
         'advertising settings revoke approval and preserve the previous output',
         'watermark-only export reuses speech and plays in Chromium',
+        'edit the playing caption, compare voice and subtitle, preserve exact narration samples',
         'first-launch feature Bento persists across restarts and preserves editor drafts',
         'balance without spending telemetry',
         'manual balance refresh',

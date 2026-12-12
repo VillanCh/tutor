@@ -515,14 +515,6 @@ async function applyBranding({
   await run(FFMPEG, ['-hide_banner', '-v', 'error', '-i', branded, '-f', 'null', '-'], { signal });
   const info = await probe(branded, signal);
   if (Math.abs(info.duration - total) > 0.15) throw Error('广告合成时长验证失败');
-  const subtitles = await fs.readFile(path.join(dir, 'subtitles.srt'), 'utf8');
-  const { stamp } = require('./render.cjs');
-  const shifted = subtitles.replace(
-    /(\d{2}):(\d{2}):(\d{2}),(\d{3})(?= -->|\r?$)/gm,
-    (_, h, m, s, ms) =>
-      stamp(Number(h) * 3600 + Number(m) * 60 + Number(s) + Number(ms) / 1000 + lead),
-  );
-  await fs.writeFile(path.join(dir, 'subtitles.srt'), shifted);
   const narration = await fs.readFile(path.join(dir, 'narration.wav'));
   const track = Buffer.alloc(Math.round(total * 48000) * 2);
   narration.subarray(44).copy(track, Math.round(lead * 48000) * 2);

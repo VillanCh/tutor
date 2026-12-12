@@ -16,6 +16,9 @@ const { speechCacheRole } = require('../src/model-sources.mjs');
 const { GUIDE_VERSION } = require('../src/guide-content.mjs');
 const root = path.resolve(__dirname, '..'),
   out = path.join(root, 'build/generated/aspect-showcase');
+const userData = path.join(out, 'electron-session');
+require('node:fs').mkdirSync(userData, { recursive: true });
+app.setPath('userData', userData);
 let window,
   studio,
   stage = 'startup';
@@ -93,8 +96,6 @@ async function contactSheet(items, kind) {
 app.whenReady().then(async () => {
   let code = 0;
   try {
-    await fs.mkdir(out, { recursive: true });
-    app.setPath('userData', path.join(out, 'electron-session'));
     const source = await demoSource(out);
     studio = await startServer({
       dataDir: path.join(out, 'demo-projects'),
@@ -128,6 +129,7 @@ app.whenReady().then(async () => {
           source_end: 1.8,
           hold_at: 0.8,
           narration: '先检查请求方法、路径与请求头，再发送请求。',
+          caption_text: '先检查 HTTP 请求方法、路径与请求头，再发送请求。',
           min_view_seconds: 1.8,
           silent_tail_seconds: 0.7,
           transition: 'fade',
@@ -187,12 +189,13 @@ app.whenReady().then(async () => {
     });
     await window.loadURL(studio.url + '/');
     await waitFor('!!document.querySelector(".branding-project-bar")', 'load project');
-    await click('button[aria-label="导出比例与画布"]');
-    await waitFor('!!document.querySelector(".export-dialog")', 'export settings');
     const items = [];
     for (const preset of EXPORT_ASPECTS.filter((x) => x.id !== 'auto')) {
       const aspect = preset.id,
         key = aspect.replace(':', '-');
+      await click('button[aria-label="导出比例与画布"]');
+      await waitFor('!!document.querySelector(".export-dialog")', 'export settings');
+      await click('.export-options-tabs button:last-child');
       console.log('Export showcase: ' + aspect);
       stage = aspect;
       await click(`[data-export-aspect="${aspect}"]`);
@@ -228,6 +231,7 @@ app.whenReady().then(async () => {
         const video = await probe(target);
         assert.equal(video.width / video.height, preset.width / preset.height);
         const action = p.output.plan.scenes.find((s) => s.kind !== 'title');
+        assert.equal(action.captions.map((c) => c.text).join(''), action.caption_text);
         await frame(target, action.offset + 0.85, path.join(out, key + '-content.png'));
         await frame(target, 0.7, path.join(out, key + '-title.png'));
         await evaluate(
@@ -266,7 +270,6 @@ app.whenReady().then(async () => {
             items.push({ aspect, key, width: result.canvas.width, height: result.canvas.height });
         }
       }
-      await click('button[aria-label="导出比例与画布"]');
     }
     await contactSheet(items, 'content');
     await contactSheet(items, 'title');

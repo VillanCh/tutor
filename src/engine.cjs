@@ -4,13 +4,42 @@ const fs = require('node:fs/promises'),
   { EventEmitter } = require('node:events');
 const { Provider } = require('./provider.cjs'),
   media = require('./media.cjs'),
-  { normalizeScript, revise, approve, requireApproval, scriptHash } = require('./script.cjs'),
+  {
+    normalizeScript,
+    narrationText,
+    revise,
+    approve,
+    requireApproval,
+    scriptHash,
+  } = require('./script.cjs'),
   prompts = require('./prompts.cjs'),
   { render } = require('./render.cjs');
 const { projectSources, sourceManifest } = require('./sources.cjs');
 const { managedConfig } = require('./managed-config.cjs');
 const { parseReferences, saveReferences } = require('./references.cjs');
 const { advancePercent } = require('./progress.mjs');
+const { voiceKey, cachedVoice } = require('./narration.cjs');
+
+// Model responses can omit optional fields. Only carry independent text across
+// the same shot, never by array position when an edit reorders source clips.
+function modelScript(input, sources, previous, audit = false) {
+  const script = normalizeScript(input, sources);
+  const prior = new Map(previous.scenes.map((s) => [s.id, s]));
+  for (const scene of script.scenes) {
+    const old = prior.get(scene.id);
+    if (!old?.caption_text || old.kind !== scene.kind) continue;
+    const sourceId =
+      old.source_id ?? (old.kind !== 'title' && sources.length === 1 ? sources[0].id : null);
+    if (sourceId === scene.source_id && (audit || !scene.caption_text))
+      scene.caption_text = old.caption_text;
+  }
+  return script;
+}
+
+function withoutCaptions(script) {
+  return JSON.stringify(script, (key, value) => (key === 'caption_text' ? undefined : value));
+}
+
 class Engine extends EventEmitter {
   constructor(store) {
     super();
@@ -41,6 +70,7 @@ class Engine extends EventEmitter {
     this.store.requireModelConfirmation();
     const p = this.store.get(id);
     if (p.job) throw Error('该项目已有任务在运行');
+    this.cancel(id); // Stop a pending preview before a project job takes over.
     const controller = new AbortController(),
       config = managedConfig(this.store.config, this.store.account.gateway),
       startedAt = new Date().toISOString();
@@ -185,7 +215,7 @@ class Engine extends EventEmitter {
         ],
         signal,
       );
-      if (sources.length === 1) corrected = normalizeScript(result.value, sources);
+      if (sources.length === 1) corrected = modelScript(result.value, sources, corrected, true);
       else {
         const reviewed = (result.value.script || result.value).scenes;
         const expected = new Set(scenes.map((s) => s.id));
@@ -197,9 +227,11 @@ class Engine extends EventEmitter {
         )
           throw Error('视频校对必须保留当前素材的分镜 ID 和 source_id');
         const replacements = new Map(reviewed.map((s) => [s.id, s]));
-        corrected = normalizeScript(
+        corrected = modelScript(
           { ...corrected, scenes: corrected.scenes.map((s) => replacements.get(s.id) || s) },
           sources,
+          corrected,
+          true,
         );
       }
       issues.push(
@@ -366,7 +398,7 @@ class Engine extends EventEmitter {
         ],
         signal,
       );
-      const revised = normalizeScript(edited.value, projectSources(p));
+      const revised = modelScript(edited.value, projectSources(p), p.script);
       await this.keepVersion(p, 'max-edit', revised);
       const final = await this.audit(p, provider, revised, signal, images);
       revise(p, final);
@@ -387,14 +419,18 @@ class Engine extends EventEmitter {
     const p = this.store.get(id);
     if (p.job) throw Error('请等待当前任务结束');
     const script = normalizeScript(input, projectSources(p));
+    // A display-only correction cannot resolve an existing visual review finding.
+    const keepReview = p.review && withoutCaptions(p.script) === withoutCaptions(script);
     await this.keepVersion(p, 'manual', script);
     revise(p, script);
     p.title = script.title;
-    p.review = {
-      issues: [],
-      summary: '人工直接编辑，内容需人工确认。',
-      at: new Date().toISOString(),
-    };
+    if (!keepReview) {
+      p.review = {
+        issues: [],
+        summary: '人工直接编辑，内容需人工确认。',
+        at: new Date().toISOString(),
+      };
+    }
     await fs.writeFile(
       path.join(this.store.dir(p.id), 'script.json'),
       JSON.stringify(script, null, 2),
@@ -459,6 +495,7 @@ class Engine extends EventEmitter {
       throw Error('项目或封面已更新，请重新打开封面设置');
     const previousProgress = { ...p.progress },
       controller = new AbortController();
+    this.cancel(id);
     let dir;
     p.job = { id: crypto.randomUUID(), label: '更新视频封面', startedAt: new Date().toISOString() };
     this.controllers.set(id, controller);
@@ -573,6 +610,56 @@ class Engine extends EventEmitter {
     this.publish(p, { stage: '问题已由你核对，确认剧本后即可制作' });
     return p;
   }
+  // Both auditioning and rendering consume the same normalized audio. Only a
+  // deliberate request for a single shot may use text from an unsaved draft.
+  async narrationClip(p, config, scene, signal, { preview = false, onLookup } = {}) {
+    const dir = path.join(this.store.dir(p.id), 'voices');
+    const key = voiceKey(scene.narration, config.roles.speech, config.speech);
+    await fs.mkdir(dir, { recursive: true });
+    const cached = await cachedVoice(dir, key, p.output, scene, signal);
+    signal.throwIfAborted();
+    onLookup?.(!!cached);
+    if (cached) return { key, reused: true, audio: cached };
+    if (preview) await this.store.account.requireLogin({ fresh: true });
+    signal.throwIfAborted();
+    const stage = (preview ? '试听 ' : '旁白 ') + scene.id;
+    const bytes = await this.provider(p, config).speech(scene.narration, stage, signal);
+    signal.throwIfAborted();
+    const audio = await media.normalizedAudio(bytes, dir, key, signal);
+    return { key, reused: false, audio };
+  }
+  async previewNarration(id, { sceneId, narration }, requestSignal) {
+    await this.store.account.requireLogin();
+    this.store.requireModelConfirmation();
+    const p = this.store.get(id);
+    if (p.job) throw Error('请等待当前任务结束后试听');
+    if (!p.script?.scenes.some((scene) => scene.id === sceneId))
+      throw Error('分镜不存在，请重新选择');
+    const text = narrationText(narration);
+    if (!text) throw Error('请先填写本段解说词');
+    const config = managedConfig(this.store.config, this.store.account.gateway);
+    const controller = new AbortController();
+    const signal = requestSignal
+      ? AbortSignal.any([controller.signal, requestSignal])
+      : controller.signal;
+    signal.throwIfAborted();
+    if (this.controllers.has(id))
+      throw Object.assign(Error('正在生成试听，请稍后再试'), { status: 409 });
+    this.controllers.set(id, controller);
+    try {
+      const { key, reused, audio } = await this.narrationClip(
+        p,
+        config,
+        { id: sceneId, narration: text },
+        signal,
+        { preview: true },
+      );
+      signal.throwIfAborted();
+      return { key, reused, duration: audio.duration };
+    } finally {
+      if (this.controllers.get(id) === controller) this.controllers.delete(id);
+    }
+  }
   async generate(id) {
     requireApproval(this.store.get(id));
     return this.task(id, '生成旁白与视频', async (p, config, signal) => {
@@ -588,10 +675,10 @@ class Engine extends EventEmitter {
       await require('./cover.cjs').verifyCover(p.cover);
       const dir = path.join(this.store.dir(id), 'output-r' + p.revision);
       await fs.mkdir(dir, { recursive: true });
-      const voices = path.join(this.store.dir(id), 'voices');
-      await fs.mkdir(voices, { recursive: true });
-      const provider = this.provider(p, config),
-        audio = [];
+      const audio = [];
+      const voice =
+        { 'longanlang_v3.1': '沉稳男声', 'xuyanchu_v3.1': '解说女声' }[config.speech.voice] ||
+        config.speech.voice;
       const count = p.script.scenes.filter((s) => s.narration).length;
       let done = 0;
       for (let i = 0; i < p.script.scenes.length; i++) {
@@ -600,38 +687,16 @@ class Engine extends EventEmitter {
           audio.push(null);
           continue;
         }
-        const key = crypto
-            .createHash('sha256')
-            .update(
-              JSON.stringify({
-                text: s.narration,
-                role: require('./model-sources.mjs').speechCacheRole(config.roles.speech),
-                speech: config.speech,
-              }),
-            )
-            .digest('hex'),
-          file = path.join(voices, key + '.wav');
-        this.publish(p, {
-          percent: (done / count) * 32,
-          stage:
-            ({ 'longanlang_v3.1': '沉稳男声', 'xuyanchu_v3.1': '解说女声' }[config.speech.voice] ||
-              config.speech.voice) +
-            '配音 ' +
-            (done + 1) +
-            ' / ' +
-            count,
-          streamText: '',
-          streamEstimate: 0,
+        const clip = await this.narrationClip(p, config, s, signal, {
+          onLookup: (reused) =>
+            this.publish(p, {
+              percent: (done / count) * 32,
+              stage: (reused ? '复用原配音 ' : voice + '配音 ') + (done + 1) + ' / ' + count,
+              streamText: '',
+              streamEstimate: 0,
+            }),
         });
-        let a;
-        try {
-          const data = await media.pcm(file, signal);
-          a = { file, duration: data.length / 96000, pcm: data };
-        } catch {
-          const bytes = await provider.speech(s.narration, '旁白 ' + s.id, signal);
-          a = await media.normalizedAudio(bytes, voices, key, signal);
-        }
-        audio.push(a);
+        audio.push(clip.audio);
         done++;
       }
       await fs.writeFile(path.join(dir, 'script.json'), JSON.stringify(p.script, null, 2));

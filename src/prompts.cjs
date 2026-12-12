@@ -30,7 +30,8 @@ const RULES =
 const CONTRACT =
   '输出结构：' +
   JSON.stringify(SHAPE) +
-  '。chapter 从0开始，场景按章节顺序排列，章节1到5个，通常3个。每章先有title场景（source_id=null，无源起止、motion_mode=static），再有action或observe。每个非标题场景必须带素材清单中真实的source_id。source_start、source_end、hold_at、freeze_at全部是该素材内部从0开始的秒数，不能使用多个视频累加的时间。可以跨素材编排分镜，但一个场景只能引用一个素材。action提供真实source_start/source_end秒数，动作原速normal；只有冗余等待可compress。解说20到60字，分段讲述。解说比动作长时程序会在hold_at定格，hold_at必须在该片段内且还未跳到下一页面。静态观察使用observe、motion_mode=freeze、freeze_at。场景ID在整份脚本中唯一。留出无声观察段与0.7秒静音缓冲。配色、版面、声音由固定预设决定，不要生成渲染代码。所有时间不得超出所引用素材的真实时长，定格必须早于素材结尾。';
+  '。narration 只用于朗读，默认字幕跟随它。每个场景还可有独立的 caption_text（画面字幕和 SRT），与过场副标题 subtitle 区分。不要主动添加 caption_text。用户要求只改字幕时仅修改 caption_text，保留 narration 和原时序；要求只改读音时保留原字幕作为 caption_text，修改 narration。已有独立字幕须保留原文、换行和分镜 ID，除非用户明确要求改字幕。' +
+  'chapter 从0开始，场景按章节顺序排列，章节1到5个，通常3个。每章先有title场景（source_id=null，无源起止、motion_mode=static），再有action或observe。每个非标题场景必须带素材清单中真实的source_id。source_start、source_end、hold_at、freeze_at全部是该素材内部从0开始的秒数，不能使用多个视频累加的时间。可以跨素材编排分镜，但一个场景只能引用一个素材。action提供真实source_start/source_end秒数，动作原速normal；只有冗余等待可compress。解说20到60字，分段讲述。解说比动作长时程序会在hold_at定格，hold_at必须在该片段内且还未跳到下一页面。静态观察使用observe、motion_mode=freeze、freeze_at。场景ID在整份脚本中唯一。留出无声观察段与0.7秒静音缓冲。配色、版面、声音由固定预设决定，不要生成渲染代码。所有时间不得超出所引用素材的真实时长，定格必须早于素材结尾。';
 function draftPrompt(info, knowledge) {
   return (
     RULES +

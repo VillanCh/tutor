@@ -1,6 +1,7 @@
 const crypto = require('node:crypto');
 const { createCanvas, loadImage } = require('@napi-rs/canvas');
 const { normalizeExportOptions, exportDimensions } = require('./export-options.mjs');
+const { wrapText, displayGroups } = require('./captions.cjs');
 const { font, brandFont } = require('./fonts.cjs');
 const {
   brandLayout,
@@ -131,22 +132,6 @@ function frameLayout(info, style, options) {
       statusFont: Math.round(16 * u),
     },
   };
-}
-
-function wrapText(ctx, text, size, width) {
-  ctx.font = font(size);
-  const lines = [];
-  let line = '';
-  for (const token of (String(text).match(/[A-Za-z0-9./:_+-]+|./gu) || []).flatMap((t) =>
-    ctx.measureText(t).width > width ? [...t] : [t],
-  )) {
-    if (line && ctx.measureText(line + token).width > width) {
-      lines.push(line);
-      line = token;
-    } else line += token;
-  }
-  if (line) lines.push(line);
-  return lines;
 }
 
 function fittedText(ctx, text, box, size, color, maxSize = size) {
@@ -433,7 +418,7 @@ async function framePreview({
   ctx.textBaseline = 'alphabetic';
   (cap.enabled === false || (title && !require('./transition.cjs').transitionChrome(style))
     ? []
-    : wrapText(ctx, selected.narration || '', cap.size, cap.textWidth)
+    : displayGroups(selected, cap)[0]?.[0]?.lines || []
   )
     .slice(0, cap.lines || 2)
     .forEach((line, i) =>

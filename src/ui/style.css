@@ -1302,6 +1302,12 @@ html[data-desktop='darwin'] .workspace-header {
   color: #b0b9c8;
   margin-top: 3px;
 }
+.filmstrip small svg {
+  display: inline-block;
+  margin-left: 5px;
+  vertical-align: text-bottom;
+  color: #c792ea;
+}
 .scene-editor {
   padding-top: 13px;
 }
@@ -1342,8 +1348,67 @@ html[data-desktop='darwin'] .workspace-header {
   border-color: #353b46;
   padding-left: 7px;
 }
-.scene-editor > .section-label {
+.narration-preview .section-label {
   margin: 0 0 8px;
+}
+.narration-actions,
+.listen-button,
+.listen-bar,
+.listen-bar > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.narration-actions {
+  gap: 12px;
+}
+.listen-button {
+  padding: 4px 11px;
+  border-radius: 7px;
+  border: 1px solid #584768;
+  background: #30273b;
+  font-size: var(--type-caption);
+  color: #dfb8fc;
+}
+.listen-button:hover:enabled {
+  background: #453452;
+}
+.listen-button:disabled {
+  opacity: 0.5;
+}
+.listen-bar,
+.listen-note {
+  font-size: var(--type-caption);
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  color: #d4b7e9;
+  background: #25222e;
+}
+.listen-note[role='alert'] {
+  color: #ffaaaa;
+  overflow-wrap: anywhere;
+}
+.listen-bar {
+  gap: 10px;
+}
+.listen-bar input {
+  accent-color: #c792ea;
+  flex: 1;
+  min-width: 20px;
+  width: 0;
+  cursor: pointer;
+}
+.listen-bar time {
+  font-variant-numeric: tabular-nums;
+  color: #e0dce8;
+}
+.listen-bar button {
+  padding: 4px;
+  color: #b0b9c8;
+}
+.listen-bar button:hover {
+  color: white;
 }
 .voice-chip {
   display: inline-flex;
@@ -1361,6 +1426,66 @@ html[data-desktop='darwin'] .workspace-header {
   background: #14161c;
   border-color: #353b46;
   padding: 10px 12px;
+}
+.approval-captions {
+  color: #c0c6d0;
+  font-size: var(--type-body);
+  line-height: 1.7;
+}
+.approval-captions summary {
+  color: #c792ea;
+  cursor: pointer;
+}
+.approval-captions > div {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 8px 0;
+}
+.caption-editor {
+  margin-top: 8px;
+}
+.caption-controls,
+.caption-controls > span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: var(--type-caption);
+  color: #b0b9c8;
+}
+.caption-controls {
+  justify-content: space-between;
+  min-height: 30px;
+}
+.caption-controls svg,
+.caption-controls button {
+  flex-shrink: 0;
+}
+.caption-controls button {
+  color: #c792ea;
+  padding: 5px 0 5px 6px;
+}
+.caption-controls button:hover {
+  text-decoration: underline;
+}
+.caption-editor textarea {
+  margin-top: 4px;
+  min-height: 64px;
+  line-height: 1.65;
+}
+.caption-editor p {
+  color: #b0b9c8;
+  font-size: var(--type-caption);
+  margin-top: 6px;
+  line-height: 1.6;
+}
+.playback-caption {
+  margin-top: 8px;
+}
+.playback-caption > span > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .scene-editor-actions {
   display: flex;

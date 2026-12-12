@@ -16,6 +16,11 @@ function parseJson(text) {
     throw Error('模型没有返回有效 JSON');
   }
 }
+function narrationText(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (text.length > 500) throw Error('单段旁白过长，请拆分');
+  return text;
+}
 function normalizeScript(input, videoDuration) {
   const sources = Array.isArray(videoDuration) ? videoDuration : null;
   const d = structuredClone(input.script || input);
@@ -82,8 +87,12 @@ function normalizeScript(input, videoDuration) {
       if (hold < start || hold > end) throw Error('讲解定格点必须位于本片段内');
       hold = Math.min(hold, end - 1 / 30);
     }
-    const narration = typeof s.narration === 'string' ? s.narration.trim() : '';
-    if (narration.length > 500) throw Error('单段旁白过长，请拆分');
+    const narration = narrationText(s.narration);
+    if (s.caption_text != null && typeof s.caption_text !== 'string')
+      throw Error('分镜字幕必须是文本：' + id);
+    const caption = s.caption_text?.replace(/\r\n?/g, '\n').trim();
+    if (caption && (caption.length > 1000 || /[\u0000-\u0008\u000b-\u001f\u007f]/u.test(caption)))
+      throw Error('分镜字幕最多 1000 字，不能包含控制字符：' + id);
     const min =
         Number(s.min_view_seconds) > 0 ? Number(s.min_view_seconds) : s.kind === 'title' ? 2.5 : 2,
       tail = Number(s.silent_tail_seconds ?? 0.7);
@@ -115,6 +124,7 @@ function normalizeScript(input, videoDuration) {
       evidence: String(s.evidence || ''),
       keep_reason: String(s.keep_reason || ''),
       uncertainty: String(s.uncertainty || ''),
+      ...(caption ? { caption_text: caption } : {}),
     };
   });
   if (new Set(d.scenes.map((s) => s.chapter)).size !== d.chapters.length)
@@ -238,6 +248,7 @@ function schedule(script, durations, style) {
 }
 module.exports = {
   parseJson,
+  narrationText,
   normalizeScript,
   scriptHash,
   approve,
